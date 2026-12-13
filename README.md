@@ -1,4 +1,10 @@
-# **Задание №3**
+# Training Configuration Language
+
+[![Tests](https://github.com/DrTECHNIC/Training_Configuration_Language/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/DrTECHNIC/Training_Configuration_Language/actions/workflows/tests.yml)
+
+Учебный транслятор конфигурационного языка в TOML.
+
+## Задание №3
 Разработать инструмент командной строки для учебного конфигурационного языка, синтаксис которого приведен далее. Этот инструмент преобразует текст из входного формата в выходной. Синтаксические ошибки выявляются с выдачей сообщений.
 
 Входной текст на **учебном конфигурационном языке** принимается из файла, путь к которому задан ключом командной строки. Выходной текст на **языке toml** попадает в стандартный вывод.
@@ -36,41 +42,136 @@
 
 Все конструкции учебного конфигурационного языка (с учетом их возможной вложенности) должны быть покрыты тестами. Необходимо показать 3 примера описания конфигураций из разных предметных областей.
 
-# Установка
-Перед началом работы с программой требуется скачать репозиторий и необходимые библиотеки.
 
-Клонирование репозитория:
-```Bash
-git clone https://github.com/DrTECHNIC/Training_Configuration_Language
+## Установка
+
+Для запуска транслятора достаточно Python. Для полного набора тестов требуется Python 3.11 или новее (`tomllib` входит в стандартную библиотеку).
+
+```sh
+git clone https://github.com/DrTECHNIC/Training_Configuration_Language.git
+cd Training_Configuration_Language
 ```
-Скачивание библиотеки [pytest](https://github.com/pytest-dev/pytest) путём запуска файла [script.sh](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/script.sh):
-```Bash
-script.sh
+
+Установка зависимостей для тестирования:
+
+```sh
+python -m pip install -r requirements-dev.txt
 ```
-# Запуск
-Запуск [main.py](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/main.py):
-```Bash
-py main.py <имя_файла>
+
+В Bash вместо этой команды можно выполнить `bash script.sh`.
+
+## Запуск
+
+Входной файл должен иметь кодировку UTF-8. Путь задаётся ключом `-i` или `--input-file`:
+
+```sh
+python main.py -i input.txt
 ```
-Запуск [test.py](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test.py):
-```Bash
-pytest -v test.py
+
+Для совместимости поддерживается также позиционный аргумент: `python main.py input.txt`.
+
+TOML выводится в stdout. Например, в Bash или командной строке Windows (cmd.exe) результат можно сохранить так:
+
+```sh
+python main.py -i input.txt > output.toml
 ```
-# Тесты
-## Тест 1
-### Входные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test1_input.png)
-### Выходные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test1_output.png)
-## Тест 2
-### Входные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test2_input.png)
-### Выходные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test2_output.png)
-## Тест 3
-### Входные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test3_input.png)
-### Выходные данные
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/test3_output.png)
-## Общие тесты
-![](https://github.com/DrTECHNIC/Training_Configuration_Language/blob/main/pytest.png)
+
+При ошибке сообщение выводится в stderr, без частичного TOML. Код завершения: `0` — успех, `1` — ошибка чтения или преобразования, `2` — неправильные аргументы командной строки.
+
+## Синтаксис реализации
+
+Каждое объявление `set имя = значение` располагается на одной строке. Поддерживаются целые и вещественные десятичные числа (в том числе со знаком), строки `@"..."`, пустые и вложенные массивы. В конце массива допускается запятая. Обратная косая черта внутри входной строки трактуется буквально. Последовательность `//` внутри строки не является комментарием.
+
+Ссылки `?[имя]` разрешаются на ранее объявленные константы. Повторное объявление имени запрещено. Объявления выводятся как ключи TOML, а ссылки заменяются соответствующими значениями.
+
+## Примеры конфигураций
+
+### 1. База данных
+
+```text
+// Конфигурация базы данных
+set db_name = @"my_database"
+set db_user = @"admin"
+set db_pass = @"password123"
+set replicas = { @"replica1", @"replica2" }
+```
+
+```toml
+# Конфигурация базы данных
+db_name = "my_database"
+db_user = "admin"
+db_pass = "password123"
+replicas = ["replica1", "replica2"]
+```
+
+Пароль приведён исключительно как учебное значение.
+
+### 2. Веб-сервер
+
+```text
+// Конфигурация веб-сервера
+set host = @"127.0.0.1"
+set port = 8080
+set routes = { @"home", @"about", @"contact" }
+```
+
+```toml
+# Конфигурация веб-сервера
+host = "127.0.0.1"
+port = 8080
+routes = ["home", "about", "contact"]
+```
+
+### 3. Умный дом
+
+```text
+// Конфигурация умного дома
+set lights_on = @"true"
+set temperature = 22.5
+set sensors = { @"motion", @"temp" }
+set rooms = { @"kitchen", @"living_room", @"bedroom" }
+set flat = { ?[lights_on], ?[temperature], ?[sensors], ?[rooms] }
+```
+
+```toml
+# Конфигурация умного дома
+lights_on = "true"
+temperature = 22.5
+sensors = ["motion", "temp"]
+rooms = ["kitchen", "living_room", "bedroom"]
+flat = ["true", 22.5, ["motion", "temp"], ["kitchen", "living_room", "bedroom"]]
+```
+
+Пример с комментариями к отдельным объявлениям доступен в [input.txt](input.txt).
+
+## Тестирование
+
+Запуск всех тестов:
+
+```sh
+python -m pytest -v
+```
+
+Измерение покрытия строк и ветвей транслятора:
+
+```sh
+python -m coverage erase
+python -m coverage run -m pytest -v
+python -m coverage report -m
+```
+
+Настройки в `.coveragerc` задают порог покрытия 100% для `main.py`. Тесты проверяют конструкции языка, их вложенность, сообщения об ошибках, коды завершения и корректность TOML через `tomllib`.
+
+GitHub Actions запускает тесты с измерением покрытия на Linux (Python 3.11 и 3.14) и Windows (Python 3.14).
+
+## Исходные демонстрационные материалы
+
+Иллюстрации первоначальной версии сохранены для истории учебной работы. Актуальные примеры и команды приведены выше.
+
+| Предметная область | Входные данные | Выходные данные |
+| --- | --- | --- |
+| База данных | [Снимок](test1_input.png) | [Снимок](test1_output.png) |
+| Веб-сервер | [Снимок](test2_input.png) | [Снимок](test2_output.png) |
+| Умный дом | [Снимок](test3_input.png) | [Снимок](test3_output.png) |
+
+[Исходный отчёт pytest](pytest.png).
