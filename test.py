@@ -1,7 +1,10 @@
+import io
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -284,6 +287,94 @@ def test_cli_exit_status(tmp_path, valid):
     else:
         assert process.stdout == b""
         assert process.stderr
+
+
+def test_invalid_comment(tmp_path, capsys):
+    source = tmp_path / "input.txt"
+    for line in ("// invalid\x01comment", "set value = 1 // invalid\x7fcomment"):
+        source.write_text("set first = 0\n" + line + "\n", encoding="utf-8")
+        assert main([str(source)]) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert "Ошибка синтаксиса в строке 2" in output.err
+        assert "Недопустимый управляющий символ" in output.err
+
+
+def test_generate_toml_ignores_empty_record():
+    config = [(None, None, None), ("count", 0, None), (None, None, "")]
+    assert generate_toml(config) == "count = 0\n#"
+
+
+@pytest.mark.parametrize("declaration", [
+    "set 1name = 1", "set bad-name = 1", "set имя = 1", "set name =",
+    "set name = ?[later]\nset later = 1", "set name = ?[name]",
+])
+def test_invalid_declarations(tmp_path, capsys, declaration):
+    source = tmp_path / "input.txt"
+    source.write_text(declaration, encoding="utf-8")
+    assert main([str(source)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Ошибка синтаксиса в строке 1" in output.err
+
+
+@pytest.mark.parametrize("content, expected", [
+    (
+        '// Конфигурация базы данных\n'
+        'set db_name = @"my_database" // Имя базы данных\n'
+        'set db_user = @"admin"\n'
+        'set db_pass = @"password123"\n'
+        'set replicas = {@"replica1", @"replica2"}\n',
+        {"db_name": "my_database", "db_user": "admin", "db_pass": "password123",
+         "replicas": ["replica1", "replica2"]},
+    ),
+    (
+        '// Конфигурация веб-сервера\n'
+        'set host = @"127.0.0.1"\nset port = 8080\n'
+        'set routes = {@"home", @"about", @"contact"}\n',
+        {"host": "127.0.0.1", "port": 8080, "routes": ["home", "about", "contact"]},
+    ),
+    (
+        '// Конфигурация умного дома\n'
+        'set lights_on = @"true"\nset temperature = 22.5\n'
+        'set sensors = {@"motion", @"temp"}\n'
+        'set rooms = {@"kitchen", @"living_room", @"bedroom"}\n'
+        'set flat = {?[lights_on], ?[temperature], ?[sensors], ?[rooms]}\n',
+        {"lights_on": "true", "temperature": 22.5, "sensors": ["motion", "temp"],
+         "rooms": ["kitchen", "living_room", "bedroom"],
+         "flat": ["true", 22.5, ["motion", "temp"], ["kitchen", "living_room", "bedroom"]]},
+    ),
+    (
+        'set _zero1 = 0\nset empty = @""\nset path = @"C:\\new\\test"\n'
+        'set values = { ?[_zero1], ?[empty], { ?[path], @"https://example.org", {} }, -0.5 }\n',
+        {"_zero1": 0, "empty": "", "path": "C:\\new\\test",
+         "values": [0, "", ["C:\\new\\test", "https://example.org", []], -0.5]},
+    ),
+], ids=["database", "web-server", "smart-home", "nested-values"])
+def test_toml_roundtrip(tmp_path, capsys, content, expected):
+    source = tmp_path / "input.txt"
+    source.write_text(content, encoding="utf-8")
+    assert main(["-i", str(source)]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert tomllib.loads(output.out) == expected
+
+
+def test_entry_point_utf8(tmp_path, monkeypatch):
+    source = tmp_path / "input.txt"
+    source.write_text('set name = @"Москва"\n', encoding="utf-8")
+    script = Path(__file__).with_name("main.py")
+    monkeypatch.setattr(sys, "argv", [str(script), "-i", str(source)])
+    with io.BytesIO() as buffer:
+        with io.TextIOWrapper(buffer, encoding="ascii") as stdout:
+            with monkeypatch.context() as context:
+                context.setattr(sys, "stdout", stdout)
+                with pytest.raises(SystemExit) as exc:
+                    runpy.run_path(str(script), run_name="__main__")
+                assert exc.value.code == 0
+                assert stdout.encoding.lower() == "utf-8"
+                stdout.flush()
+                assert tomllib.loads(buffer.getvalue().decode("utf-8")) == {"name": "Москва"}
 
 
 if __name__ == "__main__":
