@@ -1,55 +1,70 @@
-import argparse, re
+import argparse
+import json
+import math
+import re
+
+
+NAME = r"[_a-zA-Z][_a-zA-Z0-9]*"
+NUMBER = re.compile(r"[+-]?(?:[0-9]*\.[0-9]+|[0-9]+)")
+DECLARATION = re.compile(rf"set\s+({NAME})\s*=\s*")
+REFERENCE = re.compile(rf"\?\[({NAME})\]")
 
 
 def parse_custom_config(input_file):
     config_data = []
     constants = {}
 
-    def parse_value(value):
-        # Удаление кавычек и обработка значений
-        if value.startswith('@"') and value.endswith('"'):
-            return value[2:-1]  # Убираем @" и "
-        elif value.isdigit():
-            return int(value)
-        elif re.match(r"^[0-9]*\.[0-9]+$", value):
-            return float(value)
-        elif value.startswith("{") and value.endswith("}"):
-            return [parse_value(v.strip()) for v in split_array(value[1:-1])]
-        elif value.startswith("?[") and value.endswith("]"):
-            reference_key = value[2:-1]
-            if reference_key in constants:
-                return constants[reference_key]
+    def skip_spaces(text, position):
+        while position < len(text) and text[position].isspace():
+            position += 1
+        return position
+
+    def parse_value(text, position):
+        position = skip_spaces(text, position)
+        if text.startswith('@"', position):
+            end = text.find('"', position + 2)
+            if end == -1:
+                raise ValueError("Незакрытая строка.")
+            return text[position + 2:end], end + 1
+        if text.startswith("{", position):
+            values = []
+            position = skip_spaces(text, position + 1)
+            if text.startswith("}", position):
+                return values, position + 1
+            while True:
+                value, position = parse_value(text, position)
+                values.append(value)
+                position = skip_spaces(text, position)
+                if text.startswith("}", position):
+                    return values, position + 1
+                if not text.startswith(",", position):
+                    raise ValueError("Ожидается запятая или закрывающая скобка массива.")
+                position = skip_spaces(text, position + 1)
+                # Сохраняем допускавшуюся ранее завершающую запятую.
+                if text.startswith("}", position):
+                    return values, position + 1
+        reference = REFERENCE.match(text, position)
+        if reference:
+            key = reference.group(1)
+            if key not in constants:
+                raise ValueError(f"Неизвестная константа: {key}")
+            return constants[key], reference.end()
+        number = NUMBER.match(text, position)
+        if number:
+            literal = number.group()
+            if "." in literal:
+                value = float(literal)
+                if not math.isfinite(value):
+                    raise ValueError("Число выходит за диапазон вещественных значений.")
             else:
-                raise ValueError(f"Неизвестная константа: {reference_key}")
-        else:
-            # Обработка случаев с недопустимыми значениями
-            if not value.isdigit() and not re.match(r"^[0-9]*\.[0-9]+$", value):
-                raise ValueError(f"Неверное значение: {value}")
-            return value
+                value = int(literal)
+            return value, number.end()
+        raise ValueError(f"Неверное значение: {text[position:]}")
 
-    def split_array(array_string):
-        result = []
-        buffer = ""
-        depth = 0
-
-        for char in array_string:
-            if char == '{':
-                depth += 1
-            elif char == '}':
-                depth -= 1
-            if char == ',' and depth == 0:
-                result.append(buffer.strip())
-                buffer = ""
-            else:
-                buffer += char
-        if buffer.strip():
-            result.append(buffer.strip())
-        return result
-
-    def extract_comment(line):
-        if "//" in line:
-            return line.split("//", 1)
-        return line, None
+    def parse_comment(text):
+        if any(ord(char) < 32 and char != "\t" or ord(char) == 127 for char in text):
+            raise ValueError("Недопустимый управляющий символ в комментарии.")
+        return text
 
     try:
         with open(input_file, 'r', encoding="utf-8") as f:
@@ -57,34 +72,30 @@ def parse_custom_config(input_file):
                 line = line.strip()
                 if not line:
                     continue
-
-                if line.startswith("//"):
-                    config_data.append((None, None, line[2:]))
-                    continue
-
-                line, comment = extract_comment(line)
-                line = line.strip()
-                comment = comment.strip() if comment else None
-
-                if line.startswith("set"):
-                    match = re.match(r"set\s+([_a-zA-Z][_a-zA-Z0-9]*)\s*=\s*(.+)", line)
-                    if match:
-                        key, value = match.groups()
-                        try:
-                            parsed_value = parse_value(value)
-                        except ValueError as e:
-                            print(f"Ошибка синтаксиса в строке {line_number}: {e}")
-                            return None  # Возвращаем None в случае ошибки
-                        constants[key] = parsed_value
-                        config_data.append((key, parsed_value, comment))
-                    else:
-                        print(f"Ошибка синтаксиса в строке {line_number}.")
-                        return None  # Возвращаем None в случае ошибки
-                elif line:
-                    print(f"Ошибка синтаксиса в строке {line_number}.")
-                    return None  # Возвращаем None для незнакомых конструкций
-    except Exception as e:
-        print(f"Ошибка при чтении файла '{input_file}': {e}")
+                try:
+                    if line.startswith("//"):
+                        config_data.append((None, None, parse_comment(line[2:])))
+                        continue
+                    match = DECLARATION.match(line)
+                    if not match:
+                        raise ValueError("Ожидается объявление константы.")
+                    key = match.group(1)
+                    if key in constants:
+                        raise ValueError(f"Повторное объявление константы: {key}")
+                    value, position = parse_value(line, match.end())
+                    remainder = line[position:].strip()
+                    comment = None
+                    if remainder.startswith("//"):
+                        comment = parse_comment(remainder[2:].strip())
+                    elif remainder:
+                        raise ValueError(f"Лишние символы после значения: {remainder}")
+                    constants[key] = value
+                    config_data.append((key, value, comment))
+                except (ValueError, RecursionError) as exc:
+                    print(f"Ошибка синтаксиса в строке {line_number}: {exc}")
+                    return None
+    except (OSError, UnicodeError) as exc:
+        print(f"Ошибка при чтении файла '{input_file}': {exc}")
         return None
 
     return config_data
@@ -95,19 +106,21 @@ def generate_toml(config_data):
 
     def format_value(value):
         if isinstance(value, str):
-            return f'"{value}"'  # Форматируем строку в кавычках
-        elif isinstance(value, list):
+            # JSON-экранирование совпадает с TOML для этих строк, кроме DEL.
+            return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007F")
+        if isinstance(value, list):
             return "[" + ", ".join(format_value(item) for item in value) + "]"
-        else:
-            return str(value)
+        return str(value)
 
     for key, value, comment in config_data:
-        if key and value:
+        if key is not None:
             line = f"{key} = {format_value(value)}"
-            if comment:
-                line += f" # {comment}"
-        elif comment:
+            if comment is not None:
+                line += f" # {comment}" if comment else " #"
+        elif comment is not None:
             line = f"#{comment}"
+        else:
+            continue
         lines.append(line)
 
     return "\n".join(lines)

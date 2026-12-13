@@ -1,5 +1,9 @@
-import pytest, tempfile, os
-from main import *
+import os
+import tempfile
+
+import pytest
+
+from main import generate_toml, parse_custom_config
 
 
 # Тестирование функции parse_custom_config
@@ -126,5 +130,72 @@ age = 25 # Это возраст'''
     assert toml_output.strip() == expected_output.strip()
 
 
+
+def test_empty_values(tmp_path):
+    source = tmp_path / "input.txt"
+    source.write_text('set count = 0\nset name = @""\nset values = {}\n'
+                      'set copy = ?[values]\n', encoding="utf-8")
+    config = parse_custom_config(source)
+    assert config == [("count", 0, None), ("name", "", None), ("values", [], None),
+                      ("copy", [], None)]
+    assert generate_toml(config) == 'count = 0\nname = ""\nvalues = []\ncopy = []'
+
+
+def test_strings_and_nested_arrays(tmp_path):
+    source = tmp_path / "input.txt"
+    source.write_text('set url = @"https://example.org" // URL\n'
+                      'set values = { @"Москва, Россия", @"{a}", { ?[url], {}, 0 }, @"//" }\n',
+                      encoding="utf-8")
+    config = parse_custom_config(source)
+    assert config == [("url", "https://example.org", "URL"),
+                      ("values", ["Москва, Россия", "{a}", ["https://example.org", [], 0], "//"], None)]
+    assert generate_toml(config) == ('url = "https://example.org" # URL\n'
+                                    'values = ["Москва, Россия", "{a}", ["https://example.org", [], 0], "//"]')
+
+
+def test_numbers(tmp_path):
+    source = tmp_path / "input.txt"
+    source.write_text('set numbers = {-12, +7, -.5, +1.25, 0, 01, .5, 2.0}\n', encoding="utf-8")
+    config = parse_custom_config(source)
+    assert config == [("numbers", [-12, 7, -0.5, 1.25, 0, 1, 0.5, 2.0], None)]
+    assert generate_toml(config) == 'numbers = [-12, 7, -0.5, 1.25, 0, 1, 0.5, 2.0]'
+
+
+def test_escaping_toml_strings(tmp_path):
+    source = tmp_path / "input.txt"
+    value = "C:\\new\\test\t\x01\x7f"
+    source.write_text(f'set path = @"{value}"\n', encoding="utf-8")
+    config = parse_custom_config(source)
+    assert config == [("path", value, None)]
+    assert generate_toml(config) == r'path = "C:\\new\\test\t\u0001\u007F"'
+    assert generate_toml([("quote", 'a"b', None)]) == r'quote = "a\"b"'
+
+
+def test_standalone_comments_and_trailing_comma(tmp_path):
+    source = tmp_path / "input.txt"
+    source.write_text('//\n// Заголовок\n\nset values = {1, 2,} //\n', encoding="utf-8")
+    config = parse_custom_config(source)
+    assert config == [(None, None, ""), (None, None, " Заголовок"), ("values", [1, 2], "")]
+    assert generate_toml(config) == '#\n# Заголовок\nvalues = [1, 2] #'
+
+
+@pytest.mark.parametrize("value", [
+    '@"незакрытая строка', '@"a" @"b"', '{1,,2}', '{,}', '{1 2}', '{1, {2}',
+    '{1}}', '12xyz', '?[bad-name]', '1.2.3', '9' * 400 + '.0',
+])
+def test_malformed_values(tmp_path, capsys, value):
+    source = tmp_path / "input.txt"
+    source.write_text(f'set good = 1\nset bad = {value}\n', encoding="utf-8")
+    assert parse_custom_config(source) is None
+    assert "Ошибка синтаксиса в строке 2" in capsys.readouterr().out
+
+
+def test_duplicate_constant(tmp_path, capsys):
+    source = tmp_path / "input.txt"
+    source.write_text('set count = 0\nset count = 1\n', encoding="utf-8")
+    assert parse_custom_config(source) is None
+    assert "Повторное объявление константы: count" in capsys.readouterr().out
+
+
 if __name__ == "__main__":
-    pytest.main()
+    pytest.main([__file__])
