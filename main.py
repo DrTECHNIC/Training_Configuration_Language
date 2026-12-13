@@ -2,6 +2,7 @@ import argparse
 import json
 import math
 import re
+import sys
 
 
 NAME = r"[_a-zA-Z][_a-zA-Z0-9]*"
@@ -11,6 +12,7 @@ REFERENCE = re.compile(rf"\?\[({NAME})\]")
 
 
 def parse_custom_config(input_file):
+    """Читает конфигурацию; при ошибке сообщает о ней в stderr и возвращает None."""
     config_data = []
     constants = {}
 
@@ -91,17 +93,22 @@ def parse_custom_config(input_file):
                         raise ValueError(f"Лишние символы после значения: {remainder}")
                     constants[key] = value
                     config_data.append((key, value, comment))
-                except (ValueError, RecursionError) as exc:
-                    print(f"Ошибка синтаксиса в строке {line_number}: {exc}")
+                except RecursionError:
+                    print(f"Ошибка синтаксиса в строке {line_number}: слишком глубокая вложенность массивов.",
+                          file=sys.stderr)
+                    return None
+                except ValueError as exc:
+                    print(f"Ошибка синтаксиса в строке {line_number}: {exc}", file=sys.stderr)
                     return None
     except (OSError, UnicodeError) as exc:
-        print(f"Ошибка при чтении файла '{input_file}': {exc}")
+        print(f"Ошибка при чтении файла '{input_file}': {exc}", file=sys.stderr)
         return None
 
     return config_data
 
 
 def generate_toml(config_data):
+    """Формирует TOML из разобранных объявлений и комментариев."""
     lines = []
 
     def format_value(value):
@@ -126,19 +133,28 @@ def generate_toml(config_data):
     return "\n".join(lines)
 
 
-def main():
+def main(argv=None):
+    """Преобразует файл и возвращает код завершения."""
     parser = argparse.ArgumentParser(description="Преобразование учебного конфигурационного языка в TOML.")
-    parser.add_argument("input_file", help="Путь к входному файлу конфигурации")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("input_file", nargs="?", help="Путь к входному файлу конфигурации")
+    inputs.add_argument("-i", "--input-file", dest="input_option", help="Путь к входному файлу конфигурации")
+    args = parser.parse_args(argv)
 
-    args = parser.parse_args()
-
-    config_data = parse_custom_config(args.input_file)
+    config_data = parse_custom_config(args.input_file or args.input_option)
     if config_data is None:
-        return
+        return 1
 
-    toml_output = generate_toml(config_data)
+    try:
+        toml_output = generate_toml(config_data)
+    except RecursionError:
+        print("Ошибка преобразования: слишком глубокая вложенность массивов.", file=sys.stderr)
+        return 1
     print(toml_output)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    # TOML использует UTF-8, в том числе при перенаправлении stdout в файл.
+    sys.stdout.reconfigure(encoding="utf-8")
+    raise SystemExit(main())

@@ -1,9 +1,12 @@
 import os
+import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
-from main import generate_toml, parse_custom_config
+from main import generate_toml, main, parse_custom_config
 
 
 # Тестирование функции parse_custom_config
@@ -130,7 +133,6 @@ age = 25 # Это возраст'''
     assert toml_output.strip() == expected_output.strip()
 
 
-
 def test_empty_values(tmp_path):
     source = tmp_path / "input.txt"
     source.write_text('set count = 0\nset name = @""\nset values = {}\n'
@@ -187,15 +189,102 @@ def test_malformed_values(tmp_path, capsys, value):
     source = tmp_path / "input.txt"
     source.write_text(f'set good = 1\nset bad = {value}\n', encoding="utf-8")
     assert parse_custom_config(source) is None
-    assert "Ошибка синтаксиса в строке 2" in capsys.readouterr().out
+    assert "Ошибка синтаксиса в строке 2" in capsys.readouterr().err
 
 
 def test_duplicate_constant(tmp_path, capsys):
     source = tmp_path / "input.txt"
     source.write_text('set count = 0\nset count = 1\n', encoding="utf-8")
     assert parse_custom_config(source) is None
-    assert "Повторное объявление константы: count" in capsys.readouterr().out
+    assert "Повторное объявление константы: count" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("option", [[], ["-i"], ["--input-file"]])
+def test_main_success(tmp_path, capsys, option):
+    source = tmp_path / "input.txt"
+    source.write_text('set name = @"Москва"\nset count = 0\n', encoding="utf-8")
+    assert main(option + [str(source)]) == 0
+    output = capsys.readouterr()
+    assert output.out == 'name = "Москва"\ncount = 0\n'
+    assert output.err == ""
+
+
+@pytest.mark.parametrize("content, diagnostic", [
+    ("set bad = ?[missing]", "Неизвестная константа: missing"),
+    ("set good = 2", "Повторное объявление константы: good"),
+    ("set bad = {1, 2", "Ожидается запятая или закрывающая скобка массива"),
+    ("bad = 1", "Ожидается объявление константы"),
+])
+def test_main_syntax_error(tmp_path, capsys, content, diagnostic):
+    source = tmp_path / "input.txt"
+    source.write_text("set good = 1\n" + content + "\n", encoding="utf-8")
+    assert main([str(source)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Ошибка синтаксиса в строке 2" in output.err
+    assert diagnostic in output.err
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "invalid-utf8"])
+def test_main_read_error(tmp_path, capsys, kind):
+    source = tmp_path / "input.txt"
+    if kind == "directory":
+        source.mkdir()
+    elif kind == "invalid-utf8":
+        source.write_bytes(b"set good = 1\n\xff")
+    assert main([str(source)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Ошибка при чтении файла" in output.err
+    assert str(source) in output.err
+
+
+@pytest.mark.parametrize("arguments", [[], ["one.txt", "-i", "two.txt"], ["-i"]])
+def test_main_invalid_arguments(capsys, arguments):
+    with pytest.raises(SystemExit) as exc:
+        main(arguments)
+    assert exc.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "usage:" in output.err.lower()
+
+
+def test_excessive_array_nesting(tmp_path, capsys):
+    source = tmp_path / "input.txt"
+    depth = sys.getrecursionlimit()
+    source.write_text("set value = " + "{" * depth + "0" + "}" * depth, encoding="utf-8")
+    assert main([str(source)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "слишком глубокая вложенность массивов" in output.err
+
+
+def test_excessive_reference_nesting(tmp_path, capsys):
+    source = tmp_path / "input.txt"
+    # Ссылки могут создать глубокую структуру без глубокого рекурсивного разбора.
+    lines = ["set value0 = 0"]
+    lines.extend(f"set value{i} = {{?[value{i - 1}]}}" for i in range(1, sys.getrecursionlimit()))
+    source.write_text("\n".join(lines), encoding="utf-8")
+    assert main([str(source)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Ошибка преобразования: слишком глубокая вложенность массивов" in output.err
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_cli_exit_status(tmp_path, valid):
+    source = tmp_path / "input.txt"
+    source.write_text('set name = @"Москва"\n' if valid else 'set bad = ?[missing]\n', encoding="utf-8")
+    command = [sys.executable, str(Path(__file__).with_name("main.py")), "-i", str(source)]
+    process = subprocess.run(command, capture_output=True)
+    assert process.returncode == (0 if valid else 1)
+    if valid:
+        assert process.stdout.decode("utf-8").replace("\r\n", "\n") == 'name = "Москва"\n'
+        assert process.stderr == b""
+    else:
+        assert process.stdout == b""
+        assert process.stderr
 
 
 if __name__ == "__main__":
-    pytest.main([__file__])
+    raise SystemExit(pytest.main([__file__]))
